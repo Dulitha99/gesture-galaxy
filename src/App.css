@@ -1,0 +1,149 @@
+import { useEffect, useRef, useState } from 'react';
+
+import PromptOverlay from './components/PromptOverlay.jsx';
+import CameraPreview from './components/CameraPreview.jsx';
+import DebugPanel from './components/DebugPanel.jsx';
+
+import { UniverseRenderer } from './engine/universeRenderer.js';
+import { createHandTracker } from './gestures/handTracker.js';
+import { createGestureDetector } from './gestures/gestureDetector.js';
+
+import {
+  createGalaxySystem,
+  spawnGalaxy,
+  moveGalaxy,
+  updateGalaxy,
+} from './engine/galaxySystem.js';
+
+import { detectGrab } from './gestures/grabDetector.js';
+
+export default function App() {
+  const videoRef = useRef(null);
+  const canvasRef = useRef(null);
+  const rendererRef = useRef(null);
+
+  const gestureDetectorRef = useRef(createGestureDetector());
+  const galaxyRef = useRef(createGalaxySystem());
+
+  const [prompt, setPrompt] = useState('Say hi with your hand.');
+
+  const [debug, setDebug] = useState({
+    trackerReady: false,
+    trackerError: '',
+    handDetected: false,
+    handX: '0.000',
+    handY: '0.000',
+    waveTriggered: false,
+    galaxyActive: false,
+    grabbed: false,
+    collapse: '0.00',
+  });
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+
+    const renderer = new UniverseRenderer(canvas);
+    renderer.resize();
+    rendererRef.current = renderer;
+
+    let frame;
+
+    const handleResize = () => {
+      renderer.resize();
+    };
+
+    const renderLoop = (time) => {
+      updateGalaxy(galaxyRef.current);
+      renderer.render(time, galaxyRef.current);
+      frame = requestAnimationFrame(renderLoop);
+    };
+
+    frame = requestAnimationFrame(renderLoop);
+    window.addEventListener('resize', handleResize);
+
+    return () => {
+      cancelAnimationFrame(frame);
+      window.removeEventListener('resize', handleResize);
+    };
+  }, []);
+
+  useEffect(() => {
+    let handTracker;
+    let frame;
+
+    const detectLoop = (time) => {
+      const video = videoRef.current;
+      const renderer = rendererRef.current;
+
+      if (handTracker && video && video.readyState >= 2) {
+        const hand = handTracker.detect(video, time);
+        const wave = gestureDetectorRef.current.detectWave(hand?.center ?? null);
+        const isGrab = detectGrab(hand?.landmarks);
+
+        if (wave.triggered && !galaxyRef.current.active && renderer) {
+          spawnGalaxy(galaxyRef.current, renderer.width, renderer.height);
+          setPrompt('Pinch fingers to grab the galaxy.');
+        }
+
+        if (galaxyRef.current.active) {
+          galaxyRef.current.grabbed = !!(hand && isGrab);
+
+          if (hand && isGrab && renderer) {
+            const x = hand.center.x * renderer.width;
+            const y = hand.center.y * renderer.height;
+            moveGalaxy(galaxyRef.current, x, y);
+            setPrompt('Play with it a little.');
+          } else if (!isGrab) {
+            setPrompt('Pinch fingers to grab the galaxy.');
+          }
+        }
+
+        setDebug({
+          trackerReady: true,
+          trackerError: '',
+          handDetected: !!hand,
+          handX: hand ? hand.center.x.toFixed(3) : '0.000',
+          handY: hand ? hand.center.y.toFixed(3) : '0.000',
+          waveTriggered: wave.triggered,
+          galaxyActive: galaxyRef.current.active,
+          grabbed: galaxyRef.current.grabbed,
+          collapse: galaxyRef.current.collapseProgress.toFixed(2),
+        });
+      }
+
+      frame = requestAnimationFrame(detectLoop);
+    };
+
+    const init = async () => {
+      try {
+        handTracker = await createHandTracker();
+        frame = requestAnimationFrame(detectLoop);
+      } catch (err) {
+        console.error(err);
+        setDebug((d) => ({
+          ...d,
+          trackerError: err.message,
+        }));
+      }
+    };
+
+    init();
+
+    return () => {
+      cancelAnimationFrame(frame);
+      if (handTracker) {
+        handTracker.close();
+      }
+    };
+  }, []);
+
+  return (
+    <div className="app-shell">
+      <canvas ref={canvasRef} className="stage-canvas" />
+      <PromptOverlay text={prompt} />
+      <CameraPreview videoRef={videoRef} />
+      <DebugPanel debug={debug} />
+    </div>
+  );
+}
